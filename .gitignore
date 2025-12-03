@@ -13,3 +13,7 @@ credentials.env
 .vscode/
 infra/target/
 **/__pycache__/
+
+# Personal learning notes (not for GitHub)
+LEARNING_NOTES.md
+IMPROVEMENTS.md

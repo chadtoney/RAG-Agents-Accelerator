@@ -75,16 +75,28 @@ param speechServiceName string = 'speechservice-${uniqueString(resourceGroup().i
 @description('Optional. The name of the Blob Storage account')
 param blobStorageAccountName string = 'blobstorage${uniqueString(resourceGroup().id)}'
 
+@description('Optional. The name of the Azure OpenAI service')
+param azureOpenAIName string = 'openai-${uniqueString(resourceGroup().id)}'
+
 @description('Optional, defaults to resource group location. The location of the resources.')
 param location string = resourceGroup().location
 
+@description('Optional. Location for Azure OpenAI (may differ from main location due to model availability)')
+param azureOpenAILocation string = 'swedencentral'
+
 var cognitiveServiceSKU = 'S0'
+
+// Role definition IDs
+var storageBlobDataReaderRoleId = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
 
 resource azureSearch 'Microsoft.Search/searchServices@2021-04-01-preview' = {
   name: azureSearchName
   location: location
   sku: {
     name: azureSearchSKU
+  }
+  identity: {
+    type: 'SystemAssigned'
   }
   properties: {
     replicaCount: azureSearchReplicaCount
@@ -253,6 +265,84 @@ resource blobStorageContainer 'Microsoft.Storage/storageAccounts/blobServices/co
   name: containerName
 }]
 
+// Azure OpenAI resource with custom subdomain (required for Azure AI Search vectorizers)
+resource azureOpenAI 'Microsoft.CognitiveServices/accounts@2023-05-01' = {
+  name: azureOpenAIName
+  location: azureOpenAILocation
+  sku: {
+    name: 'S0'
+  }
+  kind: 'OpenAI'
+  properties: {
+    customSubDomainName: azureOpenAIName
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+// Deploy text-embedding-3-large model
+resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-05-01' = {
+  parent: azureOpenAI
+  name: 'text-embedding-3-large'
+  sku: {
+    name: 'Standard'
+    capacity: 120
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'text-embedding-3-large'
+      version: '1'
+    }
+  }
+}
+
+// Deploy GPT-4o model
+resource gpt4oDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-05-01' = {
+  parent: azureOpenAI
+  name: 'gpt-4o'
+  sku: {
+    name: 'Standard'
+    capacity: 30
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-4o'
+      version: '2024-08-06'
+    }
+  }
+  dependsOn: [embeddingDeployment]
+}
+
+// Deploy GPT-4o-mini model
+resource gpt4oMiniDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-05-01' = {
+  parent: azureOpenAI
+  name: 'gpt-4o-mini'
+  sku: {
+    name: 'Standard'
+    capacity: 30
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-4o-mini'
+      version: '2024-07-18'
+    }
+  }
+  dependsOn: [gpt4oDeployment]
+}
+
+// RBAC: Assign Storage Blob Data Reader to Search Service (for MCAPS compliance)
+resource searchStorageRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(blobStorageAccount.id, azureSearch.id, storageBlobDataReaderRoleId)
+  scope: blobStorageAccount
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataReaderRoleId)
+    principalId: azureSearch.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 
 output azureSearchName string = azureSearchName
 output azureSearchEndpoint string = 'https://${azureSearchName}.search.windows.net'
@@ -276,3 +366,15 @@ output cognitiveServiceName string = cognitiveServiceName
 output cognitiveServiceKey string = cognitiveService.listKeys().key1
 output blobStorageAccountName string = blobStorageAccountName
 output blobConnectionString string = 'DefaultEndpointsProtocol=https;AccountName=${blobStorageAccountName};AccountKey=${blobStorageAccount.listKeys().keys[0].value};EndpointSuffix=core.windows.net'
+output blobStorageResourceId string = blobStorageAccount.id
+
+// Azure OpenAI outputs
+output azureOpenAIName string = azureOpenAIName
+output azureOpenAIEndpoint string = azureOpenAI.properties.endpoint
+output azureOpenAIKey string = azureOpenAI.listKeys().key1
+output embeddingDeploymentName string = embeddingDeployment.name
+output gpt4oDeploymentName string = gpt4oDeployment.name
+output gpt4oMiniDeploymentName string = gpt4oMiniDeployment.name
+
+// Search service managed identity (for MCAPS-compliant datasource connections)
+output azureSearchPrincipalId string = azureSearch.identity.principalId

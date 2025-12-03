@@ -140,6 +140,29 @@ In **Azure AI Foundry**, deploy the following models:
   - Note: Azure OpenAI services can exist in a different RG or even a different subscription.
 
 ### **4. Deploy Azure Infrastructure**
+
+#### **Pre-Deployment Validation (Recommended)**
+Before deploying, run the pre-flight validation script to check regional capacity and quotas:
+
+```powershell
+.\scripts\Test-DeploymentPrerequisites.ps1 -Location "swedencentral"
+```
+
+This script verifies:
+- Azure OpenAI model availability (gpt-4o, gpt-4o-mini, text-embedding-3-large)
+- Regional capacity for Azure AI Search, SQL Database, Cosmos DB
+- Potential policy restrictions (e.g., enterprise MCAPS policies)
+
+**Known Working Regions:**
+- `swedencentral` (recommended - tested with full capacity)
+- `eastus2`
+- `westus`
+- `westeurope`
+
+**Note on Regional Availability:**  
+Model availability and capacity vary by region. If deployment fails due to capacity issues, try an alternative region from the list above.
+
+#### **Deploy via ARM Template**
 Click the button below to deploy all necessary Azure infrastructure (e.g., Azure AI Search, Cognitive Services, etc.):
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fpablomarin%2FGPT-Azure-Search-Engine%2Fmain%2Fazuredeploy.json)  
@@ -151,12 +174,32 @@ If this is your first time creating an **Azure AI Services Multi-Service Account
 3. Read and accept the **Responsible AI Terms**.  
 Once done, delete this manually created account and then use the above deployment button.
 
+**Note on Azure SQL Database:**  
+Enterprise subscriptions with MCAPS or similar compliance policies may block SQL Server creation via ARM template or API. If SQL deployment fails:
+- **Workaround**: Create SQL Server manually through Azure Portal (may still be restricted)
+- **Alternative**: Skip notebook 08 (SQL Database Q&A) - all other notebooks (01-07, 09-15) work without SQL
+
+**Note on Blob Storage Authentication (MCAPS Environments):**  
+MCAPS and similar enterprise policies often disable key-based authentication (`AllowSharedKeyAccess: false`) on storage accounts. The updated Bicep template now handles this automatically by:
+
+1. **Enabling System-Assigned Managed Identity** on Azure AI Search
+2. **Assigning Storage Blob Data Reader role** to the search service
+3. **Using ResourceId-based datasource connections** in the notebooks
+
+If you deployed before these changes or still encounter `KeyBasedAuthenticationNotPermitted` errors:
+- The notebooks now auto-detect MCAPS environments and use managed identity authentication
+- Set `AZURE_SUBSCRIPTION_ID` and `AZURE_RESOURCE_GROUP` in `credentials.env` for managed identity fallback
+- As a last resort (not recommended): `Set-AzStorageAccount -ResourceGroupName "<rg>" -Name "<storage>" -AllowSharedKeyAccess $true`
+
+**Note on Azure OpenAI Endpoints:**  
+Azure AI Search vectorizers require Azure OpenAI endpoints with a **custom subdomain** (e.g., `https://myopenai.openai.azure.com/`). The Bicep template now creates a dedicated Azure OpenAI resource with proper subdomain format. Multi-service Cognitive Services accounts with generic endpoints (e.g., `https://swedencentral.api.cognitive.microsoft.com/`) will **not work** with Azure AI Search vectorizers.
+
 ### **5. Choose Your Development Environment**
 
 #### **Option A: Azure Machine Learning (Preferred)**  
 1. **Clone** your forked repository to your AML Compute Instance.  
    - If your repository is private, refer to the **Troubleshooting** section for guidance on cloning private repos.  
-2. Install the dependencies in a Conda environment. Run the following commands on the **Python 3.12 Conda environment** you plan to use for the notebooks:
+2. Install the dependencies in a Conda environment. Run the following commands on a **Python 3.12+ Conda environment**:
 
    ```bash
    conda create -n RAGAgents python=3.12
@@ -166,21 +209,26 @@ Once done, delete this manually created account and then use the above deploymen
    python -m ipykernel install --user --name=RAGAgents --display-name "RAGAgents (Python 3.12)"
    ```
 
+   **Note:** Python 3.12 or 3.13 are supported. The notebooks have been tested successfully with both versions.
+
 #### **Option B: Visual Studio Code**  
 1. **Create a Python virtual environment (.venv):**
-   - When creating the virtual environment, select the `./common/requirements.txt` file.
-   - Alternatively, install dependencies manually:
+   - Ensure you have **Python 3.12 or later** installed
+   - Create the virtual environment and install dependencies:
      ```bash
+     python -m venv .venv
+     .venv\scripts\activate  # Windows
+     # or
+     source .venv/bin/activate  # Linux/Mac
      pip install -r ./common/requirements.txt
+     pip install ipykernel
      ```
-2. **Activate the virtual environment:**
+2. **Register the kernel for Jupyter:**
    ```bash
-   .venv\scripts\activate
+   python -m ipykernel install --user --name=rag-agents --display-name="Python (RAG Agents)"
    ```
-3. Install `ipykernel`:
-   ```bash
-   pip install ipykernel
-   ```
+
+   **Note:** Python 3.13 has been tested and works with all notebooks. Python 3.12+ is recommended.
 
 ### **6. Configure Credentials**
 Edit the `credentials.env` file with the appropriate values from the services created in Step 4.  

@@ -67,13 +67,73 @@ except Exception as e:
                          WEBSEARCH_PROMPT_TEXT, APISEARCH_PROMPT_TEXT)
 
     
+# Global credential cache to avoid repeated browser prompts
+_cached_credential = None
+
+def _get_entra_credential():
+    """Get or create a cached Entra ID credential for blob operations."""
+    global _cached_credential
+    if _cached_credential is None:
+        from azure.identity import AzurePowerShellCredential, DefaultAzureCredential
+        from azure.core.exceptions import ClientAuthenticationError
+        
+        # Try AzurePowerShellCredential first (works in MCAPS since PowerShell is authenticated)
+        # then DefaultAzureCredential as fallback
+        for cred_class in [AzurePowerShellCredential, DefaultAzureCredential]:
+            try:
+                cred = cred_class()
+                # Test that we can get a token
+                cred.get_token("https://storage.azure.com/.default")
+                _cached_credential = cred
+                print(f"Using credential: {cred_class.__name__}")
+                return _cached_credential
+            except Exception as e:
+                print(f"Credential {cred_class.__name__} failed: {e}")
+                continue
+        raise Exception("Failed to acquire Entra ID credential for storage access")
+    return _cached_credential
+
 # Function to upload a single file
 def upload_file_to_blob(file_path, blob_name, container_name):
-    blob_service_client = BlobServiceClient.from_connection_string(os.environ['BLOB_CONNECTION_STRING'])
-    container_client = blob_service_client.get_container_client(container_name)
-    blob_client = container_client.get_blob_client(blob_name)
-    with open(file_path, "rb") as data:
-        blob_client.upload_blob(data, overwrite=True)
+    """Upload a file to Azure Blob Storage using Entra ID (MCAPS-compatible) or connection string."""
+    from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+    
+    account_url = os.environ.get('BASE_CONTAINER_URL', '')
+    conn_str = os.environ.get('BLOB_CONNECTION_STRING', '')
+    
+    # Try Entra ID authentication first (MCAPS-compatible)
+    if account_url:
+        credential = _get_entra_credential()
+        blob_service_client = BlobServiceClient(account_url=account_url, credential=credential)
+        container_client = blob_service_client.get_container_client(container_name)
+        
+        # Ensure container exists
+        try:
+            container_client.create_container()
+        except ResourceExistsError:
+            pass  # Container already exists
+        
+        blob_client = container_client.get_blob_client(blob_name)
+        with open(file_path, "rb") as data:
+            blob_client.upload_blob(data, overwrite=True)
+        return  # Success
+    
+    # Fall back to connection string authentication (non-MCAPS environments)
+    if conn_str:
+        blob_service_client = BlobServiceClient.from_connection_string(conn_str)
+        container_client = blob_service_client.get_container_client(container_name)
+        
+        # Ensure container exists
+        try:
+            container_client.create_container()
+        except ResourceExistsError:
+            pass  # Container already exists
+        
+        blob_client = container_client.get_blob_client(blob_name)
+        with open(file_path, "rb") as data:
+            blob_client.upload_blob(data, overwrite=True)
+    else:
+        raise ValueError("Either BASE_CONTAINER_URL or BLOB_CONNECTION_STRING must be set")
 
 # Unzip the file to a temporary directory
 def extract_zip_file(zip_path, extract_to):
